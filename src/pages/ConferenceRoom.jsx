@@ -177,7 +177,17 @@ function SettingsPanel({ inviteUrl, passcode, passcodeStatus, guestCapacity, onP
 }
 
 // ── Participant tile ───────────────────────────────────────────────────────────
-function ParticipantTile({ peerId, username, isLocalPeer, iAmHost, speaking, control, onRouteChange, onGainChange, onMuteToggle, onDisconnect }) {
+// Audio connection status for a remote participant, from RTCPeerConnection.connectionState.
+const CONNECTION_BADGES = {
+  new: { label: 'Connecting audio…', className: 'text-yellow-300' },
+  connecting: { label: 'Connecting audio…', className: 'text-yellow-300' },
+  connected: { label: 'Audio connected', className: 'text-green-400' },
+  disconnected: { label: 'Audio reconnecting…', className: 'text-yellow-300' },
+  failed: { label: 'No audio: network blocked the connection', className: 'text-red-400' },
+}
+
+function ParticipantTile({ peerId, username, isLocalPeer, iAmHost, speaking, control, connectionState, onRouteChange, onGainChange, onMuteToggle, onDisconnect }) {
+  const connectionBadge = !isLocalPeer && connectionState ? CONNECTION_BADGES[connectionState] : null
   const name = username || 'Guest'
   const route = control?.route || 'pgm'
   const gain = control?.gain ?? 0.8
@@ -214,6 +224,9 @@ function ParticipantTile({ peerId, username, isLocalPeer, iAmHost, speaking, con
             {speaking && !disconnected && <span className="text-[10px] text-yellow-300">Voice active</span>}
             {disconnected && <span className="text-[10px] text-red-300">Dropped locally</span>}
           </div>
+          {connectionBadge && !disconnected && (
+            <p className={`mt-1 text-[10px] ${connectionBadge.className}`}>{connectionBadge.label}</p>
+          )}
         </div>
       </div>
 
@@ -353,7 +366,7 @@ function BusCanvas({ analyser, label, color, muted = false }) {
 }
 
 // ── Participant grid ───────────────────────────────────────────────────────────
-function GroupTab({ myPeerId, localUsername, iAmHost, peers, participantControls, speakingMap, onRouteChange, onGainChange, onMuteToggle, onDisconnect }) {
+function GroupTab({ myPeerId, localUsername, iAmHost, peers, participantControls, connectionStates, speakingMap, onRouteChange, onGainChange, onMuteToggle, onDisconnect }) {
   const myEntry = myPeerId ? [{ peerId: myPeerId, isLocal: true }] : []
   const others = Object.keys(peers)
     .map((id) => ({ peerId: id, isLocal: false }))
@@ -382,6 +395,7 @@ function GroupTab({ myPeerId, localUsername, iAmHost, peers, participantControls
           iAmHost={iAmHost}
           speaking={speakingMap[peerId] || false}
           control={participantControls[peerId]}
+          connectionState={connectionStates?.[peerId]}
           onRouteChange={onRouteChange}
           onGainChange={onGainChange}
           onMuteToggle={onMuteToggle}
@@ -425,6 +439,7 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
   const [micMuted, setMicMuted] = useState(false)
   const [sendMuted, setSendMuted] = useState(false)
   const [participantControls, setParticipantControls] = useState({})
+  const [connectionStates, setConnectionStates] = useState({}) // peerId → RTCPeerConnection.connectionState
   const [speakingMap] = useState({})
   const [tab, setTab] = useState('group')
   const [passcode, setPasscode] = useState('')
@@ -450,6 +465,10 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
   const isMountedRef = useRef(false)
   const leavingRef = useRef(false)
   const isHostRef = useRef(false)
+  // STUN by default; the server adds our TURN relay login in its "joined" message.
+  const iceServersRef = useRef(RTC_CONFIG.iceServers)
+  // peerId → automatic reconnect attempts made by the host after a failed connection.
+  const reconnectAttemptsRef = useRef({})
 
   const secureInviteUrl = useMemo(() => {
     try {
@@ -544,8 +563,28 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
       const existing = pcsRef.current[peerId]
       if (existing) { existing.close(); delete pcsRef.current[peerId] }
 
-      const pc = new RTCPeerConnection(RTC_CONFIG)
+      const pc = new RTCPeerConnection({ iceServers: iceServersRef.current })
       pcsRef.current[peerId] = pc
+      setConnectionStates((prev) => ({ ...prev, [peerId]: 'connecting' }))
+
+      pc.onconnectionstatechange = () => {
+        if (!isMountedRef.current || pcsRef.current[peerId] !== pc) return
+        const state = pc.connectionState
+        setConnectionStates((prev) => ({ ...prev, [peerId]: state }))
+        if (state === 'connected') {
+          reconnectAttemptsRef.current[peerId] = 0
+        } else if (state === 'failed' && isHostRef.current) {
+          // The host starts every connection, so it retries: a fresh offer
+          // gathers new network routes (including the TURN relay).
+          const attempts = reconnectAttemptsRef.current[peerId] || 0
+          if (attempts < 2) {
+            reconnectAttemptsRef.current[peerId] = attempts + 1
+            setTimeout(() => {
+              if (isMountedRef.current && pcsRef.current[peerId] === pc) makeOffer(peerId)
+            }, 1500)
+          }
+        }
+      }
 
       pc.onicecandidate = (e) => {
         if (e.candidate) sendWs({ type: 'candidate', to: peerId, candidate: e.candidate.toJSON() })
@@ -606,6 +645,7 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
           break
         }
         case 'joined': {
+          if (Array.isArray(msg.iceServers) && msg.iceServers.length > 0) iceServersRef.current = msg.iceServers
           isHostRef.current = msg.isHost
           if (msg.isHost) { setPasscode(msg.passcode || ''); setPasscodeStatus('saved') }
           setMyPeerId(msg.peerId)
@@ -672,6 +712,8 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
           }
           setPeers((prev) => { const n = { ...prev }; delete n[msg.peerId]; return n })
           setParticipantControls((prev) => { const n = { ...prev }; delete n[msg.peerId]; return n })
+          setConnectionStates((prev) => { const n = { ...prev }; delete n[msg.peerId]; return n })
+          delete reconnectAttemptsRef.current[msg.peerId]
           break
         }
         default:
@@ -694,6 +736,7 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
       ws.close()
       Object.values(pcsRef.current).forEach((pc) => { try { pc.close() } catch {} })
       pcsRef.current = {}
+      reconnectAttemptsRef.current = {}
       audioEngine?.disconnectAllConferenceStreams?.()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -708,6 +751,7 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
     setPeers({})
     setRemoteStreams({})
     setParticipantControls({})
+    setConnectionStates({})
     setJoinAttempt((n) => n + 1)
   }, [])
 
@@ -1024,6 +1068,7 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
             iAmHost={iAmHost}
             peers={peers}
             participantControls={participantControls}
+            connectionStates={connectionStates}
             speakingMap={speakingMap}
             onRouteChange={handleRouteChange}
             onGainChange={handleGainChange}
