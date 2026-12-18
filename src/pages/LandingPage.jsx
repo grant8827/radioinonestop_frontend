@@ -498,27 +498,26 @@ export default function LandingPage() {
 
       {/* ── Footer ── */}
       <footer className="border-t border-white/5">
-        {/* Right padding on small/medium screens keeps the owner link clear of the floating support button. */}
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 sm:pr-24 lg:pl-8 xl:pr-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <span className="text-xs text-gray-600">© 2026 Radio In One Stop</span>
-          <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-6">
-            <button onClick={() => setShowContact(true)} className="text-xs font-medium text-gray-400 transition-colors hover:text-white">Technical Support</button>
-            <a
-              href="https://www.gghightech.org/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group flex items-center gap-2 text-xs text-gray-400 transition-colors hover:text-white"
-            >
-              <img
-                src={ggHighTechLogo}
-                alt="GGHighTech logo"
-                width="28"
-                height="28"
-                className="h-7 w-7 rounded-full ring-1 ring-white/10 transition group-hover:ring-yellow-500/60"
-              />
-              <span>Owned by <span className="font-semibold text-gray-300 group-hover:text-white">GGHighTech</span></span>
-            </a>
-          </div>
+        {/* Three columns: copyright left, support centre, owner right. Right padding on
+            small/medium screens keeps the owner link clear of the floating support button. */}
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 sm:pr-24 lg:pl-8 xl:pr-8 py-8 flex flex-col items-center gap-4 sm:grid sm:grid-cols-3">
+          <span className="text-xs text-gray-600 sm:justify-self-start">© 2026 Radio In One Stop</span>
+          <button onClick={() => setShowContact(true)} className="text-xs font-medium text-gray-400 transition-colors hover:text-white sm:justify-self-center">Technical Support</button>
+          <a
+            href="https://www.gghightech.org/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="group flex items-center gap-2 text-xs text-gray-400 transition-colors hover:text-white sm:justify-self-end"
+          >
+            <img
+              src={ggHighTechLogo}
+              alt="GGHighTech logo"
+              width="28"
+              height="28"
+              className="h-7 w-7 rounded-full ring-1 ring-white/10 transition group-hover:ring-yellow-500/60"
+            />
+            <span>Owned by <span className="font-semibold text-gray-300 group-hover:text-white">GGHighTech</span></span>
+          </a>
         </div>
       </footer>
 
