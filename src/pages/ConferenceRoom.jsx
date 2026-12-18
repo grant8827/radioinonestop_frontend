@@ -86,7 +86,7 @@ function LeaveButton({ onLeave }) {
 }
 
 // ── Settings panel ─────────────────────────────────────────────────────────────
-function SettingsPanel({ inviteUrl, passcode, guestCapacity, onPasscodeChange }) {
+function SettingsPanel({ inviteUrl, passcode, passcodeStatus, guestCapacity, onPasscodeChange }) {
   const [copied, setCopied] = useState(false)
   const url = inviteUrl || window.location.href
 
@@ -116,6 +116,12 @@ function SettingsPanel({ inviteUrl, passcode, guestCapacity, onPasscodeChange })
             placeholder="Optional"
             className="bg-gray-900 border border-gray-800 rounded-lg px-3 py-2.5 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-red-500"
           />
+          <span className={`text-[11px] ${passcodeStatus === 'error' ? 'text-red-400' : 'text-gray-500'}`}>
+            {passcodeStatus === 'saving' ? 'Saving…'
+              : passcodeStatus === 'error' ? 'Could not save the passcode. Try again.'
+              : passcode ? 'Saved. Guests need this passcode (it is included in the invite link).'
+              : 'No passcode. Anyone with the link can join.'}
+          </span>
         </label>
         <div className="flex flex-col gap-1.5">
           <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Package capacity</span>
@@ -426,7 +432,16 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
   const [outboundStatus, setOutboundStatus] = useState({ status: 'connecting', message: '' })
   const [microphoneError, setMicrophoneError] = useState('')
   const [error, setError] = useState(null)
+  const [errorCode, setErrorCode] = useState(null)
   const [disconnected, setDisconnected] = useState(false)
+  // Incrementing this re-runs the signaling effect (Try again / Rejoin).
+  const [joinAttempt, setJoinAttempt] = useState(0)
+  // Passcode a visitor presents to join; pre-filled from the invite link's ?pwd=.
+  const [visitorPasscode, setVisitorPasscode] = useState(() => {
+    try { return new URLSearchParams(window.location.search).get('pwd') || '' } catch { return '' }
+  })
+  const [passcodeStatus, setPasscodeStatus] = useState('saved')
+  const passcodeTimerRef = useRef(null)
 
   // Refs that don't need to trigger re-render
   const wsRef = useRef(null)
@@ -494,9 +509,13 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
     wsUrl.searchParams.set('room', roomId)
     wsUrl.searchParams.set('username', username)
     if (authToken) wsUrl.searchParams.set('token', authToken)
+    if (!isOwnHostedRoom && visitorPasscode) wsUrl.searchParams.set('pwd', visitorPasscode)
 
     const ws = new WebSocket(wsUrl.toString())
     wsRef.current = ws
+    // Set when the server refuses the join so onclose/onerror don't replace
+    // the server's reason with a generic "Disconnected" screen.
+    let rejected = false
 
     const sendWs = (msg) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
@@ -572,8 +591,23 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
       try { msg = JSON.parse(e.data) } catch { return }
 
       switch (msg.type) {
+        case 'error': {
+          rejected = true
+          setErrorCode(msg.code || null)
+          setError(msg.message || 'Could not join the room.')
+          break
+        }
+        case 'passcode_saved': {
+          setPasscodeStatus('saved')
+          break
+        }
+        case 'passcode_error': {
+          setPasscodeStatus('error')
+          break
+        }
         case 'joined': {
           isHostRef.current = msg.isHost
+          if (msg.isHost) { setPasscode(msg.passcode || ''); setPasscodeStatus('saved') }
           setMyPeerId(msg.peerId)
           setIAmHost(msg.isHost)
           setConnected(true)
@@ -646,10 +680,12 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
     }
 
     ws.onerror = () => {
-      if (isMountedRef.current && !leavingRef.current) setError('WebSocket connection error')
+      if (rejected) return
+      if (isMountedRef.current && !leavingRef.current) setError('Could not reach the conference server. Check your connection and try again.')
     }
 
     ws.onclose = () => {
+      if (rejected) return
       if (isMountedRef.current && !leavingRef.current) setDisconnected(true)
     }
 
@@ -661,7 +697,33 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
       audioEngine?.disconnectAllConferenceStreams?.()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [micReady, roomId, isOwnHostedRoom, conferenceAllowedForHost])
+  }, [micReady, roomId, isOwnHostedRoom, conferenceAllowedForHost, joinAttempt])
+
+  const retryJoin = useCallback(() => {
+    setError(null)
+    setErrorCode(null)
+    setDisconnected(false)
+    setConnected(false)
+    setMyPeerId(null)
+    setPeers({})
+    setRemoteStreams({})
+    setParticipantControls({})
+    setJoinAttempt((n) => n + 1)
+  }, [])
+
+  // Host only: the server stores the passcode and checks it for every guest.
+  const handlePasscodeChange = useCallback((value) => {
+    setPasscode(value)
+    setPasscodeStatus('saving')
+    clearTimeout(passcodeTimerRef.current)
+    passcodeTimerRef.current = setTimeout(() => {
+      const ws = wsRef.current
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'set_passcode', message: value }))
+      else setPasscodeStatus('error')
+    }, 400)
+  }, [])
+
+  useEffect(() => () => clearTimeout(passcodeTimerRef.current), [])
 
   const handleLeave = useCallback(() => {
     leavingRef.current = true
@@ -764,6 +826,35 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
     )
   }
 
+  if (error) {
+    const needsPasscode = errorCode === 'passcode_required' || errorCode === 'passcode_invalid'
+    return (
+      <div className="min-h-screen bg-gray-950 text-white flex items-center justify-center p-4">
+        <div className="w-full max-w-sm bg-gray-900 border border-gray-800 rounded-2xl p-6 text-center">
+          <p className="text-red-400 font-semibold mb-2">Could not join room</p>
+          <p className="text-sm text-gray-400">{error}</p>
+          {needsPasscode ? (
+            <form className="mt-4 flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); if (visitorPasscode.trim()) retryJoin() }}>
+              <input
+                type="text" value={visitorPasscode} autoFocus placeholder="Passcode" maxLength={32}
+                onChange={(e) => setVisitorPasscode(e.target.value.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 32))}
+                className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-red-500"
+              />
+              <button type="submit" disabled={!visitorPasscode.trim()}
+                className="w-full py-2.5 bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white text-sm font-semibold rounded-lg transition-colors">
+                Join Room
+              </button>
+            </form>
+          ) : (
+            <button onClick={retryJoin} className="mt-4 px-4 py-2 rounded-lg bg-gray-800 text-sm hover:bg-gray-700">
+              Try again
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   if (disconnected) {
     return (
       <div className="min-h-screen bg-gray-950 text-white flex items-center justify-center p-4">
@@ -778,26 +869,12 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
               Close
             </button>
             <button
-              onClick={() => { setDisconnected(false); setConnected(false); setMyPeerId(null); setPeers({}); setRemoteStreams({}); setParticipantControls({}); if (isGuest) setGuestNameSubmitted(false) }}
+              onClick={retryJoin}
               className="flex-1 py-2.5 bg-red-700 hover:bg-red-600 text-white text-sm font-semibold rounded-lg transition-colors"
             >
               Rejoin
             </button>
           </div>
-        </div>
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="min-h-screen bg-gray-950 text-white flex items-center justify-center p-4">
-        <div className="text-center">
-          <p className="text-red-400 font-semibold mb-2">Could not join room</p>
-          <p className="text-sm text-gray-500">{error}</p>
-          <button onClick={() => setError(null)} className="mt-4 px-4 py-2 rounded-lg bg-gray-800 text-sm hover:bg-gray-700">
-            Try again
-          </button>
         </div>
       </div>
     )
@@ -959,8 +1036,9 @@ export default function ConferenceRoom({ roomId: propRoomId, onLeave, username: 
           <SettingsPanel
             inviteUrl={secureInviteUrl}
             passcode={passcode}
+            passcodeStatus={passcodeStatus}
             guestCapacity={hostGuestCapacity}
-            onPasscodeChange={setPasscode}
+            onPasscodeChange={handlePasscodeChange}
           />
         )}
       </main>

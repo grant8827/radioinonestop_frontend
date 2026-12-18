@@ -4,17 +4,17 @@ const PLAN_DETAILS = {
   professional: {
     name: 'Professional',
     price: { monthly: 39, yearly: 390 },
-    features: ['Conference rooms', 'Up to 10 participants', 'Priority audio processing', '1000 concurrent listeners']
+    features: ['Conference rooms (up to 2 guests)', 'Priority audio processing', '1000 concurrent listeners']
   },
   enterprise: {
     name: 'Enterprise',
     price: { monthly: 59, yearly: 590 },
-    features: ['Higher bitrate radio', 'Advanced listener reporting', 'Priority support', '2000 concurrent listeners']
+    features: ['Conference rooms (up to 5 guests)', 'Higher bitrate radio', 'Advanced listener reporting', 'Priority support', '2000 concurrent listeners']
   },
   ultimate: {
     name: 'Ultimate',
     price: { monthly: 99, yearly: 990 },
-    features: ['Premium radio automation', 'Advanced analytics', 'Custom branding', 'Unlimited listeners']
+    features: ['Conference rooms (up to 20 guests)', 'Premium radio automation', 'Advanced analytics', 'Custom branding', 'Unlimited listeners']
   }
 }
 
