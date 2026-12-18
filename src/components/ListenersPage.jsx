@@ -83,17 +83,32 @@ function CountryRow({ code, name, count, pct }) {
   )
 }
 
+const COUNTRY_PERIODS = [
+  { days: 1, label: 'Today' },
+  { days: 7, label: '7 days' },
+  { days: 30, label: '30 days' },
+  { days: 90, label: '90 days' },
+]
+
+function viewerTimeZone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || '' } catch { return '' }
+}
+
 export default function ListenersPage() {
   const { token } = useAuth()
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [showRaw, setShowRaw] = useState(false)
+  const [countryDays, setCountryDays] = useState(30)
   const intervalRef = useRef(null)
 
   const fetchAnalytics = useCallback(async () => {
     if (!token) return
     try {
-      const r = await fetch('/api/analytics', {
+      const params = new URLSearchParams({ days: String(countryDays) })
+      const tz = viewerTimeZone()
+      if (tz) params.set('tz', tz)
+      const r = await fetch(`/api/analytics?${params}`, {
         headers: { Authorization: `Bearer ${token}` },
       })
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
@@ -103,7 +118,7 @@ export default function ListenersPage() {
     } catch (e) {
       setError(e.message)
     }
-  }, [token])
+  }, [token, countryDays])
 
   useEffect(() => {
     fetchAnalytics()
@@ -240,24 +255,51 @@ export default function ListenersPage() {
       {/* ── Geographic distribution ── */}
       <div className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-gray-800">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-white">Geographic Distribution</h3>
-            {data && (
-              <span className="text-xs text-gray-400">
-                🌍 {data.countries?.length ?? 0} {(data.countries?.length ?? 0) === 1 ? 'country' : 'countries'}
-              </span>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Geographic Distribution</h3>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Unique listeners by country · {countryDays === 1 ? 'today' : `last ${countryDays} days`}
+                {data && ` · 🌍 ${data.countries?.length ?? 0} ${(data.countries?.length ?? 0) === 1 ? 'country' : 'countries'}`}
+              </p>
+            </div>
+            <div className="flex rounded-lg border border-gray-700 overflow-hidden" role="group" aria-label="Country period">
+              {COUNTRY_PERIODS.map((p) => (
+                <button
+                  key={p.days}
+                  onClick={() => setCountryDays(p.days)}
+                  aria-pressed={countryDays === p.days}
+                  className={`px-3 py-1.5 text-xs font-medium transition-colors ${
+                    countryDays === p.days ? 'bg-purple-600 text-white' : 'bg-gray-900 text-gray-400 hover:bg-gray-800 hover:text-gray-200'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <p className="text-xs text-gray-500 mt-0.5">
-            {data?.live_count > 0
-              ? 'Based on active listeners'
-              : "Based on today's sessions"}
-          </p>
         </div>
+
+        {data?.live_countries?.length > 0 && (
+          <div className="px-5 py-3 border-b border-gray-800 flex flex-wrap items-center gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-green-400 mr-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+              Listening now
+            </span>
+            {data.live_countries.map((c) => (
+              <span key={c.code} className="inline-flex items-center gap-1.5 rounded-full border border-gray-700 bg-gray-800 px-2.5 py-1 text-xs text-gray-200">
+                <span>{countryFlag(c.code)}</span>
+                {c.name}
+                <span className="tabular-nums text-gray-400">{c.count}</span>
+              </span>
+            ))}
+          </div>
+        )}
+
         <div className="px-5 py-4">
           {!data || data.countries?.length === 0 ? (
             <p className="text-sm text-gray-600 py-4 text-center">
-              No listener data yet — start your stream to see geographic breakdown.
+              {countryDays === 1 ? 'No listeners yet today.' : `No listeners in the last ${countryDays} days.`}
             </p>
           ) : (
             <div className="divide-y divide-gray-800/60">
@@ -272,6 +314,11 @@ export default function ListenersPage() {
               ))}
             </div>
           )}
+          <p className="mt-3 text-[11px] text-gray-600">
+            <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer" className="hover:text-gray-400 underline-offset-2 hover:underline">
+              IP Geolocation by DB-IP
+            </a>
+          </p>
         </div>
       </div>
 
